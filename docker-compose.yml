@@ -4,7 +4,8 @@ networks:
 
 services:
   server:
-    image: szdyg/pdb_proxy
+    # 多架构镜像会自动匹配 linux/amd64 或 linux/arm64
+    image: ghcr.io/szdyg/pdb_proxy:latest
     environment:
       - PDB_SERVER=https://msdl.microsoft.com/download/symbols
       # 以下两项一般不用改：容器内路径靠 volumes 映射到宿主机

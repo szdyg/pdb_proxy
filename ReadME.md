@@ -23,7 +23,17 @@ docker compose logs -f
 
 默认监听 9000 端口，符号缓存在当前目录下的 `./pdb`。
 
+`docker-compose.yml` 使用 GitHub Container Registry（GHCR）的 `ghcr.io/szdyg/pdb_proxy:latest` 多架构镜像，支持 `linux/amd64` 和 `linux/arm64`，无需在 Compose 中指定平台。
+
 服务入口由 nginx 反向代理，对外仅开放 HTTPS。`PDB_SERVER` 也只接受 HTTPS，上游重定向到 HTTP 时会拒绝下载。
+
+## 镜像发布（维护者）
+
+1. 打开 **Actions → 发布多架构 Docker 镜像 → Run workflow**，选择要发布的分支后手动运行。工作流使用 GitHub 自动提供的 `GITHUB_TOKEN` 登录 GHCR，无需额外配置凭据。
+2. 工作流会构建并推送 `linux/amd64`、`linux/arm64` 镜像，同时更新 `latest` 和 `sha-<完整提交哈希>` 两个标签。
+3. 首次发布后，在 GHCR 的软件包设置中将 `pdb_proxy` 设为 **Public**，部署节点才能匿名拉取；私有软件包需要先在节点上执行 `docker login ghcr.io`。
+
+发布完成后，部署节点执行 `docker compose pull && docker compose up -d` 即可使用新镜像。
 
 # 配置说明
 
