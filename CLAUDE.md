@@ -32,7 +32,7 @@ Request flow — one route, one handler, no middleware beyond gin's default logg
 - `pdb_proxy.go` — registers the symbol route for GET and HEAD on an explicit `http.Server`. Note the **duplicated `:pdbname` param**: this mirrors the symsrv URL layout (`<name>/<hash>/<name>`) and gin permits it; `c.Param("pdbname")` returns the first binding, so the third URL segment is effectively ignored. Preserve this shape — symbol clients (WinDbg, symsrv.dll) construct exactly this path.
 - `pdb/pdb_query.go` — validates the params, then cache lookup → hit serves, miss goes through `singleflight` to `DownLoadFile`. Returns **404 with an empty body** on any failure. The empty body is deliberate (commit "包体不为空，symsrv还是会乱下"): symsrv treats a non-empty error body as a valid payload and caches garbage.
 - `pdb/pdb_save.go` — `DownLoadFile`: writes to a same-directory temp file, verifies `Content-Length`, then `os.Rename` into place.
-- `conf/pdb_conf.go` — all config from env vars in `init()`, no config file: `PDB_DIR` (default `/pdb`), `PDB_SERVER` (default `https://msdl.microsoft.com/download/symbols`), `SERVER_PORT` (default `0.0.0.0:9000`).
+- `conf/pdb_conf.go` — all config from env vars in `init()`, no config file: `PDB_DIR` (default `/pdb`), `PDB_SERVER` (default `https://msdl.microsoft.com/download/symbols`; HTTPS only, including every redirect), `SERVER_PORT` (default `0.0.0.0:9000`). The plain-HTTP listener is internal and expected to sit behind nginx; public symbol URLs are HTTPS only.
 
 ## Things to know before changing behavior
 

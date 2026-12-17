@@ -13,6 +13,9 @@ import (
 const symbolRoute = "/download/symbols/:pdbname/:pdbhash/:pdbname"
 
 func main() {
+	if err := pdb.ValidateUpstream(conf.PdbServer); err != nil {
+		log.Fatal("PDB_SERVER 必须是有效的 HTTPS 地址：", err)
+	}
 	gin.SetMode(gin.ReleaseMode)
 
 	r := gin.Default()

@@ -31,20 +31,26 @@ func PdbQuery(c *gin.Context) {
 	pdbQuery := pdbName + "/" + pdbHash + "/" + pdbName
 	pdbPath := path.Join(conf.PdbDir, pdbQuery)
 
-	if isRegularFile(pdbPath) {
+	if isUsableCacheFile(pdbPath) {
 		servePdb(c, pdbPath)
 		return
 	}
 
-	_, err, _ := downloadGroup.Do(pdbQuery, func() (interface{}, error) {
+	resultCh := downloadGroup.DoChan(pdbQuery, func() (interface{}, error) {
 		// 等锁期间可能已被同组的另一个请求下载完成。
-		if isRegularFile(pdbPath) {
+		if isUsableCacheFile(pdbPath) {
 			return nil, nil
 		}
 		return nil, DownLoadFile(conf.PdbServer+"/"+pdbQuery, pdbPath)
 	})
-	if err != nil {
-		respondNotFound(c)
+	select {
+	case result := <-resultCh:
+		if result.Err != nil {
+			respondNotFound(c)
+			return
+		}
+	case <-c.Request.Context().Done():
+		// 只释放当前 HTTP 请求；共享下载继续完成，供后续请求使用缓存。
 		return
 	}
 
@@ -69,7 +75,8 @@ func validPdbName(name string) bool {
 	return !strings.ContainsAny(name, `/\`)
 }
 
-func isRegularFile(p string) bool {
+func isUsableCacheFile(p string) bool {
 	fi, err := os.Stat(p)
-	return err == nil && fi.Mode().IsRegular()
+	// 空文件不是有效符号；视为未命中可自动修复历史遗留的坏缓存。
+	return err == nil && fi.Mode().IsRegular() && fi.Size() > 0
 }

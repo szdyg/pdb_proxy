@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -18,14 +19,20 @@ const (
 	// 便于 nginx 等其他进程直接读缓存目录。
 	cacheFileMode = 0644
 
+	// 限制活动回源数，避免大量不同符号请求耗尽连接和磁盘带宽。
+	maxConcurrentDownloads = 8
+
 	tempPrefix = ".dl-"
 	// 清理临时文件的年龄阈值，必须大于 downloadTimeout，
 	// 这样永远不会误删一个仍在进行中的下载。
 	tempFileTTL = time.Hour
 )
 
+var downloadSlots = make(chan struct{}, maxConcurrentDownloads)
+
 var httpClient = &http.Client{
-	Timeout: downloadTimeout,
+	Timeout:       downloadTimeout,
+	CheckRedirect: checkHTTPSRedirect,
 	Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		MaxIdleConnsPerHost:   32,
@@ -35,13 +42,42 @@ var httpClient = &http.Client{
 	},
 }
 
-// DownLoadFile 从 url 下载内容存到 filepath。
+// ValidateUpstream 校验上游地址，禁止明文 HTTP。
+func ValidateUpstream(rawURL string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	if parsed.Scheme != "https" || parsed.Host == "" {
+		return errors.New("only HTTPS upstream is supported")
+	}
+	return nil
+}
+
+func checkHTTPSRedirect(request *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if request.URL.Scheme != "https" {
+		return errors.New("refusing HTTP redirect")
+	}
+	return nil
+}
+
+// DownLoadFile 从 rawURL 下载内容存到 filepath。
 //
 // 先写同目录下的临时文件、校验长度、再 rename，保证 filepath 在任何时刻
 // 要么不存在、要么内容完整：并发请求同一符号不会互相截断，进程中途被杀
 // 也不会留下会被后续请求当成有效缓存的残缺文件。
-func DownLoadFile(url string, filepath string) error {
-	res, err := httpClient.Get(url)
+func DownLoadFile(rawURL string, filepath string) error {
+	if err := ValidateUpstream(rawURL); err != nil {
+		return err
+	}
+
+	downloadSlots <- struct{}{}
+	defer func() { <-downloadSlots }()
+
+	res, err := httpClient.Get(rawURL)
 	if err != nil {
 		return err
 	}
@@ -72,6 +108,11 @@ func DownLoadFile(url string, filepath string) error {
 	if err != nil {
 		tmp.Close()
 		return err
+	}
+	// 空响应不是有效符号，不能让它成为长期缓存。
+	if n == 0 {
+		tmp.Close()
+		return errors.New("empty response from upstream")
 	}
 	// 上游给了 Content-Length 却没发够，说明是截断的响应，不能入缓存。
 	if res.ContentLength >= 0 && n != res.ContentLength {
