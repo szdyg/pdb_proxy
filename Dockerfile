@@ -22,6 +22,8 @@ COPY --from=builder /usr/src/app/server /opt/app/
 ENV PDB_DIR=/pdb
 ENV PDB_SERVER=https://msdl.microsoft.com/download/symbols
 ENV SERVER_PORT=0.0.0.0:9000
+ENV PDB_CACHE_MAX_SIZE=0
+ENV PDB_CACHE_CLEAN_INTERVAL=
 
 EXPOSE 9000
 

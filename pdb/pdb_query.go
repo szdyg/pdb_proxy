@@ -31,8 +31,7 @@ func PdbQuery(c *gin.Context) {
 	pdbQuery := pdbName + "/" + pdbHash + "/" + pdbName
 	pdbPath := path.Join(conf.PdbDir, pdbQuery)
 
-	if isUsableCacheFile(pdbPath) {
-		servePdb(c, pdbPath)
+	if isUsableCacheFile(pdbPath) && servePdb(c, pdbPath) {
 		return
 	}
 
@@ -54,13 +53,30 @@ func PdbQuery(c *gin.Context) {
 		return
 	}
 
-	servePdb(c, pdbPath)
+	// 文件可能在回源结束后恰好被容量清理器删除。
+	if !servePdb(c, pdbPath) {
+		respondNotFound(c)
+	}
 }
 
-func servePdb(c *gin.Context, pdbPath string) {
+// 返回 false 表示文件在发送前已不可用，且尚未写响应；缓存命中路径可重新回源。
+func servePdb(c *gin.Context, pdbPath string) bool {
+	// 先打开再响应：清理器即使同时删除目录项，已打开的文件仍能完整发送。
+	file, err := os.Open(pdbPath)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return false
+	}
+
 	// 路径里带 GUID，内容不可变，允许 CDN 和客户端长期缓存。
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
-	c.File(pdbPath)
+	http.ServeContent(c.Writer, c.Request, info.Name(), info.ModTime(), file)
+	return true
 }
 
 // respondNotFound 的响应体必须为空：symsrv 会把非空的错误响应当成有效负载存进本地缓存。

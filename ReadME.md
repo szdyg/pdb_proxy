@@ -44,6 +44,22 @@ docker compose logs -f
 | `SERVER_PORT` | `0.0.0.0:9000` | 监听地址和端口 |
 | `PDB_DIR` | `/pdb` | 缓存pdb的目录（容器内路径，通过 `volumes` 映射到宿主机） |
 | `PDB_SERVER` | `https://msdl.microsoft.com/download/symbols` | 远端 PDB 服务器，仅支持 HTTPS |
+| `PDB_CACHE_MAX_SIZE` | `0` | 完整缓存文件的容量上限；`0` 表示不限容量。支持 `B`、`KB`、`MB`、`GB`、`TB`，采用二进制单位，例如 `100GB` |
+| `PDB_CACHE_CLEAN_INTERVAL` | 空 | 容量检查周期；为空时不定时检查，只支持正整数天，例如 `1d`、`7d`；`1d` 等于 24 小时，不支持 `1h` |
+
+## 缓存容量清理
+
+设置 `PDB_CACHE_MAX_SIZE` 后，服务启动时会立即检查一次。`PDB_CACHE_CLEAN_INTERVAL` 默认为空，不执行周期检查；设置为 `1d` 等值后才按周期检查。超过上限时，按文件**修改时间**从旧到新删除，直到缓存不高于上限；缓存命中不会刷新修改时间，因此这不是 LRU。
+
+容量统计不包含 `.dl-*` 下载临时文件，清理器也不会删除它们，仍在进行的下载不会被中断。临时文件及正在写入的数据不计入上限，所以磁盘实际占用可能暂时高于配置值。被清理的符号在下次请求时会重新回源下载。
+
+例如，在 `docker-compose.yml` 中设置：
+
+```yaml
+environment:
+  - PDB_CACHE_MAX_SIZE=100GB
+  - PDB_CACHE_CLEAN_INTERVAL=1d
+```
 
 # 可用节点
 

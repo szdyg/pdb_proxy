@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"time"
@@ -17,6 +18,9 @@ func main() {
 		log.Fatal("PDB_SERVER 必须是有效的 HTTPS 地址：", err)
 	}
 	gin.SetMode(gin.ReleaseMode)
+
+	// 默认不限容量；启用后启动时先清理一次，配置周期后再定时清理。
+	go pdb.RunCacheCleaner(context.Background(), conf.PdbDir, conf.PdbCacheMaxSize, conf.PdbCacheCleanInterval)
 
 	r := gin.Default()
 	r.GET(symbolRoute, pdb.PdbQuery)

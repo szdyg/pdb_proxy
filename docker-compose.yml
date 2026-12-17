@@ -8,6 +8,9 @@ services:
     image: ghcr.io/szdyg/pdb_proxy:latest
     environment:
       - PDB_SERVER=https://msdl.microsoft.com/download/symbols
+      # 默认不限缓存容量；按需开启，例如上限 100GB、每天检查一次
+      # - PDB_CACHE_MAX_SIZE=100GB
+      # - PDB_CACHE_CLEAN_INTERVAL=1d
       # 以下两项一般不用改：容器内路径靠 volumes 映射到宿主机
       # - PDB_DIR=/pdb
       # - SERVER_PORT=0.0.0.0:9000
