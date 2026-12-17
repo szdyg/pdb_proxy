@@ -64,7 +64,9 @@ func servePdb(c *gin.Context, pdbPath string) {
 }
 
 // respondNotFound 的响应体必须为空：symsrv 会把非空的错误响应当成有效负载存进本地缓存。
+// 临时回源故障也返回 404，禁止共享缓存把故障固化成负缓存。
 func respondNotFound(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	c.Status(http.StatusNotFound)
 }
 

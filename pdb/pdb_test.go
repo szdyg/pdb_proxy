@@ -3,6 +3,7 @@ package pdb
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -148,6 +149,66 @@ func TestPdbQueryReleasesCanceledWaiter(t *testing.T) {
 	}
 }
 
+func TestPdbQueryRejectsWhenDownloadQueueFull(t *testing.T) {
+	transport := &blockingTransport{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	close(transport.release)
+	oldClient := httpClient
+	httpClient = &http.Client{Transport: transport}
+	t.Cleanup(func() { httpClient = oldClient })
+	configureTestCache(t, "https://upstream")
+
+	for range cap(downloadJobs) {
+		downloadJobs <- struct{}{}
+	}
+	t.Cleanup(func() { drainTokens(downloadJobs) })
+
+	c, recorder := newQueryContext(httptest.NewRequest(http.MethodGet, "/"+testPdbName, nil))
+	PdbQuery(c)
+
+	if c.Writer.Status() != http.StatusNotFound || recorder.Body.Len() != 0 {
+		t.Fatalf("队列饱和响应错误：status=%d body=%q", c.Writer.Status(), recorder.Body.Bytes())
+	}
+	if len(transport.started) != 0 {
+		t.Fatal("队列饱和时仍发起了回源请求")
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+}
+
+func TestDownLoadFileTimeoutIncludesQueueWait(t *testing.T) {
+	for range cap(downloadSlots) {
+		downloadSlots <- struct{}{}
+	}
+	releaseSlots := time.AfterFunc(time.Second, func() { drainTokens(downloadSlots) })
+	t.Cleanup(func() {
+		releaseSlots.Stop()
+		drainTokens(downloadSlots)
+	})
+
+	transport := &blockingTransport{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	close(transport.release)
+	oldClient := httpClient
+	httpClient = &http.Client{Transport: transport}
+	t.Cleanup(func() { httpClient = oldClient })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err := downloadFile(ctx, "https://upstream/test", path.Join(t.TempDir(), testPdbName))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("排队未受总期限约束：error = %v", err)
+	}
+	if len(transport.started) != 0 {
+		t.Fatal("排队超时后仍发起了回源请求")
+	}
+}
+
 func TestDownLoadFileLimitsConcurrency(t *testing.T) {
 	total := maxConcurrentDownloads + 4
 	transport := &blockingTransport{
@@ -202,6 +263,16 @@ func TestDownLoadFileLimitsConcurrency(t *testing.T) {
 	}
 	if extraStarted {
 		t.Fatalf("活动回源数超过上限 %d", maxConcurrentDownloads)
+	}
+}
+
+func drainTokens(tokens chan struct{}) {
+	for {
+		select {
+		case <-tokens:
+		default:
+			return
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package pdb
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -12,7 +13,7 @@ import (
 )
 
 const (
-	// 单次下载的总时长上限。符号文件可能有几百 MB，给足余量，
+	// 包括排队和下载的总时长上限。符号文件可能有几百 MB，给足余量，
 	// 真正用来兜住"上游卡死"的是 ResponseHeaderTimeout。
 	downloadTimeout = 30 * time.Minute
 	// 缓存文件权限。os.CreateTemp 建出来是 0600，rename 前显式放宽，
@@ -21,6 +22,8 @@ const (
 
 	// 限制活动回源数，避免大量不同符号请求耗尽连接和磁盘带宽。
 	maxConcurrentDownloads = 8
+	// 另外允许少量任务排队；活动与排队任务总数不能超过 downloadJobs 的容量。
+	maxQueuedDownloads = 64
 
 	tempPrefix = ".dl-"
 	// 清理临时文件的年龄阈值，必须大于 downloadTimeout，
@@ -28,7 +31,13 @@ const (
 	tempFileTTL = time.Hour
 )
 
-var downloadSlots = make(chan struct{}, maxConcurrentDownloads)
+var (
+	downloadSlots = make(chan struct{}, maxConcurrentDownloads)
+	// 饱和时必须立即拒绝；如果继续阻塞等待准入，goroutine 仍会无限积压。
+	downloadJobs = make(chan struct{}, maxConcurrentDownloads+maxQueuedDownloads)
+)
+
+var errDownloadQueueFull = errors.New("too many active or queued downloads")
 
 var httpClient = &http.Client{
 	Timeout:       downloadTimeout,
@@ -70,14 +79,36 @@ func checkHTTPSRedirect(request *http.Request, via []*http.Request) error {
 // 要么不存在、要么内容完整：并发请求同一符号不会互相截断，进程中途被杀
 // 也不会留下会被后续请求当成有效缓存的残缺文件。
 func DownLoadFile(rawURL string, filepath string) error {
+	// 独立于客户端请求：共享回源继续完成，但总期限从排队前开始计算。
+	ctx, cancel := context.WithTimeout(context.Background(), downloadTimeout)
+	defer cancel()
+	return downloadFile(ctx, rawURL, filepath)
+}
+
+func downloadFile(ctx context.Context, rawURL string, filepath string) error {
 	if err := ValidateUpstream(rawURL); err != nil {
 		return err
 	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
 
-	downloadSlots <- struct{}{}
-	defer func() { <-downloadSlots }()
+	select {
+	case downloadJobs <- struct{}{}:
+		defer func() { <-downloadJobs }()
+	default:
+		return errDownloadQueueFull
+	}
 
-	res, err := httpClient.Get(rawURL)
+	select {
+	case downloadSlots <- struct{}{}:
+		defer func() { <-downloadSlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	res, err := httpClient.Do(request)
 	if err != nil {
 		return err
 	}
